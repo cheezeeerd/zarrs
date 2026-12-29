@@ -33,7 +33,8 @@ struct BitroundCodecBound {
 impl BitroundCodec {
     /// Create a new `bitround` codec.
     ///
-    /// `keepbits` is the number of bits to round to in the floating point mantissa.
+    /// `keepbits` is the number of mantissa bits to keep for floating point values.
+    /// For integers it counts from the most significant set bit and must be at least one.
     #[must_use]
     pub const fn new(keepbits: u32) -> Self {
         Self { keepbits }
@@ -113,6 +114,10 @@ impl UnboundArrayToArrayCodecTraits for BitroundCodec {
         _codec_specific_options: &CodecSpecificOptions,
     ) -> Result<Arc<dyn ArrayToArrayCodecTraits>, CodecCreateError> {
         let bitround = data_type.codec_bitround_arc()?;
+        // Dropping every bit of an integer can shift by the full width of the type.
+        if self.keepbits == 0 && bitround.mantissa_bits().is_none() {
+            return Err("bitround requires keepbits >= 1 for integer data types".into());
+        }
         let encoded_fill_value = fill_value
             .as_ref()
             .map(|fill_value| encode_fill_value(fill_value, &data_type, &*bitround, self.keepbits))

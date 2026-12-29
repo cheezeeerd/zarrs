@@ -158,6 +158,32 @@ mod tests {
     }
 
     #[test]
+    fn codec_bitround_zero_keepbits() {
+        let codec = BitroundCodec::new(0);
+        let options = CodecSpecificOptions::default();
+
+        // The fill value is rounded during binding, before any chunk is encoded.
+        for (data_type, fill) in [
+            (data_type::uint8(), Some(FillValue::from(u8::MAX))),
+            (data_type::int64(), Some(FillValue::from(-1i64))),
+            (data_type::uint32(), None),
+        ] {
+            let err = codec.with_context(data_type, fill, &options).unwrap_err();
+            assert!(err.to_string().contains("keepbits"));
+        }
+
+        // Zero mantissa bits still leaves the floating-point sign and exponent.
+        let codec = codec
+            .with_context(
+                data_type::float32(),
+                Some(FillValue::from(1.1f32)),
+                &options,
+            )
+            .unwrap();
+        assert_eq!(codec.encoded_fill_value(), Some(&FillValue::from(1.0f32)));
+    }
+
+    #[test]
     fn codec_bitround_uint() {
         const JSON: &str = r#"{ "keepbits": 3 }"#;
         let shape = vec![NonZeroU64::new(7).unwrap()];
