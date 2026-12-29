@@ -18,6 +18,7 @@
 //! - `bitround`
 //! - `numcodecs.bitround`
 //! - `https://codec.zarrs.dev/array_to_array/bitround`
+//! - `https://codec.zarrs.dev/array_to_bytes/bitround`
 //!
 //! ### Codec `id` Aliases (Zarr V2)
 //! - `bitround`
@@ -47,7 +48,11 @@ pub use zarrs_metadata_ext::codec::bitround::{
 };
 
 zarrs_plugin::impl_extension_aliases!(BitroundCodec,
-    v3: "bitround", ["numcodecs.bitround", "https://codec.zarrs.dev/array_to_bytes/bitround"]
+    v3: "bitround", [
+        "numcodecs.bitround",
+        "https://codec.zarrs.dev/array_to_array/bitround",
+        "https://codec.zarrs.dev/array_to_bytes/bitround",
+    ]
 );
 
 // Register the V3 codec.
@@ -84,6 +89,23 @@ mod tests {
     use zarrs_codec::{
         CodecOptions, CodecSpecificOptions, ComputeResources, UnboundArrayToArrayCodecTraits,
     };
+
+    #[test]
+    fn codec_bitround_legacy_names() {
+        for name in [
+            "https://codec.zarrs.dev/array_to_array/bitround",
+            "https://codec.zarrs.dev/array_to_bytes/bitround",
+            "numcodecs.bitround",
+        ] {
+            let metadata = MetadataV3::new_with_serializable_configuration(
+                name.to_string(),
+                &serde_json::json!({"keepbits": 3}),
+            )
+            .unwrap();
+            let codec = Codec::from_metadata(&metadata).unwrap();
+            assert!(matches!(codec, Codec::ArrayToArray(_)));
+        }
+    }
 
     #[test]
     fn codec_bitround_float() {
