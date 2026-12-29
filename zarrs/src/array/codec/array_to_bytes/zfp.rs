@@ -233,9 +233,17 @@ fn zfp_decode(
         config
     };
 
-    bitstream
+    let consumed = bitstream
         .decompress(config, &mut field)
         .map_err(|err| CodecError::Other(format!("zfp decompression failed: {err}")))?;
+    // `from_bytes` zero-pads a partial word and `decompress` can skip block
+    // padding beyond the buffer. Check the cursor against the original bytes.
+    if consumed > encoded_value.len() {
+        return Err(CodecError::Other(format!(
+            "truncated zfp stream, expected {consumed} bytes, got {}",
+            encoded_value.len()
+        )));
+    }
 
     Ok(array.into_bytes())
 }
@@ -332,6 +340,43 @@ mod tests {
             .into_owned();
         let decoded_elements = T::from_array_bytes(data_type, decoded).unwrap();
         assert_eq!(elements, decoded_elements);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn codec_zfp_rejects_truncated_chunks() {
+        let shape = [NonZeroU64::new(4).unwrap()];
+        let data_type = data_type::float32();
+        let bytes = f32::to_array_bytes(&data_type, &[0.0, 1.0, 2.0, 3.0]).unwrap();
+        let options = CodecOptions::default();
+        let resources = ComputeResources::default();
+        for (codec, write_header) in [
+            (ZfpCodec::new_reversible(), false),
+            (ZfpCodec::new_reversible(), true),
+            // The final block includes whole words of padding.
+            (ZfpCodec::new_expert(256, 256, 64, -1075), false),
+        ] {
+            let codec = codec
+                .with_write_header(write_header)
+                .with_context(data_type.clone(), None, &CodecSpecificOptions::default())
+                .unwrap();
+            let encoded = codec
+                .encode(bytes.clone(), &shape, &options, &resources)
+                .unwrap();
+            for len in 0..encoded.len() {
+                assert!(
+                    codec
+                        .decode(encoded.slice(..len), &shape, &options, &resources)
+                        .is_err(),
+                    "accepted {len} of {} bytes (write_header={write_header})",
+                    encoded.len()
+                );
+            }
+            assert_eq!(
+                codec.decode(encoded, &shape, &options, &resources).unwrap(),
+                bytes
+            );
+        }
     }
 
     #[test]
