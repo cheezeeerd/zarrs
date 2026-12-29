@@ -100,11 +100,15 @@ fn dir_or_current(dir: &Path) -> &Path {
     }
 }
 
-fn ignore_not_found(result: std::io::Result<()>) -> std::io::Result<()> {
+fn if_found<T>(result: std::io::Result<T>) -> std::io::Result<Option<T>> {
     match result {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        result => result,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        result => result.map(Some),
     }
+}
+
+fn ignore_not_found(result: std::io::Result<()>) -> std::io::Result<()> {
+    if_found(result).map(|_| ())
 }
 
 /// The nearest existing ancestor of `path`, including `path` itself, or else the current directory.
@@ -687,9 +691,7 @@ impl SyncReadableStorageTraits for SyncFilesystemStore {
 
     fn size_key(&self, key: &StoreKey) -> Result<Option<u64>, StorageError> {
         let key_path = self.key_to_fspath(key);
-        Ok(std::fs::metadata(key_path)
-            .ok()
-            .map(|metadata| metadata.len()))
+        Ok(if_found(std::fs::metadata(key_path))?.map(|metadata| metadata.len()))
     }
 
     fn supports_get_partial(&self) -> bool {
@@ -740,49 +742,49 @@ impl SyncWritableStorageTraits for SyncFilesystemStore {
     }
 }
 
-/// The total size of the files under `dir`.
-fn size_of_files(dir: &Path) -> u64 {
-    WalkDir::new(dir)
-        .into_iter()
-        .filter_map(std::result::Result::ok)
-        .filter_map(|entry| std::fs::metadata(entry.path()).ok())
-        .filter(std::fs::Metadata::is_file)
-        .map(|metadata| metadata.len())
-        .sum()
+/// Skip missing prefixes and entries removed during the walk. Other errors
+/// would make a partial listing or size look complete.
+fn for_each_file(
+    walk: WalkDir,
+    mut visit: impl FnMut(&Path, u64) -> Result<(), StorageError>,
+) -> Result<(), StorageError> {
+    for entry in walk {
+        let Some(entry) = if_found(entry.map_err(std::io::Error::from))? else {
+            continue;
+        };
+        let Some(metadata) = if_found(std::fs::metadata(entry.path()))? else {
+            continue;
+        };
+        if metadata.is_file() {
+            visit(entry.path(), metadata.len())?;
+        }
+    }
+    Ok(())
 }
 
 impl SyncListableStorageTraits for SyncFilesystemStore {
     fn list(&self) -> Result<StoreKeys, StorageError> {
-        Ok(WalkDir::new(&self.inner.base_path)
-            .sort_by_file_name()
-            .into_iter()
-            .filter_map(std::result::Result::ok)
-            .filter(|v| v.path().is_file())
-            .filter_map(|v| self.fspath_to_key(v.path()).ok())
-            .collect())
+        self.list_prefix(&StorePrefix::root())
     }
 
     fn list_prefix(&self, prefix: &StorePrefix) -> Result<StoreKeys, StorageError> {
-        Ok(WalkDir::new(self.prefix_to_fs_path(prefix))
-            .sort_by_file_name()
-            .into_iter()
-            .filter_map(std::result::Result::ok)
-            .filter(|v| v.path().is_file())
-            .filter_map(|v| self.fspath_to_key(v.path()).ok())
-            .collect())
+        let walk = WalkDir::new(self.prefix_to_fs_path(prefix)).sort_by_file_name();
+        let mut keys = Vec::new();
+        for_each_file(walk, |path, _| {
+            keys.push(self.fspath_to_key(path)?);
+            Ok(())
+        })?;
+        Ok(keys)
     }
 
     fn list_dir(&self, prefix: &StorePrefix) -> Result<StoreKeysPrefixes, StorageError> {
         let prefix_path = self.prefix_to_fs_path(prefix);
         let mut keys: StoreKeys = vec![];
         let mut prefixes: StorePrefixes = vec![];
-        let dir = std::fs::read_dir(prefix_path);
-        if let Ok(dir) = dir {
+        if let Some(dir) = if_found(std::fs::read_dir(prefix_path))? {
             for entry in dir {
-                let entry = match entry {
-                    Ok(entry) => entry,
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-                    Err(err) => return Err(err.into()),
+                let Some(entry) = if_found(entry)? else {
+                    continue;
                 };
                 let fs_path = entry.path();
                 let Some(file_name) = fs_path.file_name() else {
@@ -791,7 +793,10 @@ impl SyncListableStorageTraits for SyncFilesystemStore {
                 let Some(name_str) = file_name.to_str() else {
                     continue;
                 };
-                if fs_path.is_dir() {
+                let Some(metadata) = if_found(std::fs::metadata(&fs_path))? else {
+                    continue;
+                };
+                if metadata.is_dir() {
                     prefixes.push(StorePrefix::new(
                         prefix.as_str().to_string() + name_str + "/",
                     )?);
@@ -808,12 +813,13 @@ impl SyncListableStorageTraits for SyncFilesystemStore {
         Ok(StoreKeysPrefixes::new(keys, prefixes))
     }
 
-    fn size(&self) -> Result<u64, StorageError> {
-        Ok(size_of_files(&self.inner.base_path))
-    }
-
     fn size_prefix(&self, prefix: &StorePrefix) -> Result<u64, StorageError> {
-        Ok(size_of_files(&self.prefix_to_fs_path(prefix)))
+        let mut size = 0;
+        for_each_file(WalkDir::new(self.prefix_to_fs_path(prefix)), |_, len| {
+            size += len;
+            Ok(())
+        })?;
+        Ok(size)
     }
 }
 

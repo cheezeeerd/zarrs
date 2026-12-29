@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking**: Remove the `AtomicRenameStorageTraits` implementation on `SyncFilesystemStore` (superseded by built-in atomic writes)
 
 ### Fixed
+- Report filesystem errors when listing keys and measuring sizes instead of returning partial results
 - Fix a panic in `size` when a file disappears during traversal
 - `SyncFilesystemStore::get_partial_many` returns an `InvalidByteRangeError` for a byte range beyond the end of the file, rather than allocating the requested length or reading from the start of the file (`Suffix`)
   - With direct I/O, such a byte range no longer panics or reads pages beyond the end of the file

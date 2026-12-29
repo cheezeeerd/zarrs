@@ -58,6 +58,45 @@ fn filesystem() -> Result<(), Box<dyn Error>> {
 #[cfg(unix)]
 #[test]
 #[cfg_attr(miri, ignore)]
+fn filesystem_unreadable_subdirectory() -> Result<(), Box<dyn Error>> {
+    use std::os::unix::fs::PermissionsExt;
+    use zarrs_storage::{StorageError, StorePrefix};
+
+    // SAFETY: geteuid has no preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        return Ok(()); // root ignores directory permissions
+    }
+
+    let (path, store) = store_with(|o| o)?;
+    let key = StoreKey::new("a/b")?;
+    let prefix = StorePrefix::new("a/")?;
+    store.set(&key, Bytes::from_static(b"hidden").into())?;
+    store.set(&StoreKey::new("c")?, Bytes::from_static(b"visible").into())?;
+    let dir = path.path().join("a");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000))?;
+    let results = [
+        ("list", store.list().map(|_| ())),
+        ("list_prefix", store.list_prefix(&prefix).map(|_| ())),
+        ("list_dir", store.list_dir(&prefix).map(|_| ())),
+        ("size", store.size().map(|_| ())),
+        ("size_prefix", store.size_prefix(&prefix).map(|_| ())),
+        ("size_key", store.size_key(&key).map(|_| ())),
+    ];
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+    for (method, result) in results {
+        assert!(
+            matches!(&result, Err(StorageError::IOError(err)) if err.kind() == std::io::ErrorKind::PermissionDenied),
+            "{method} returned {result:?}"
+        );
+    }
+    assert_eq!(store.list_prefix(&prefix)?, [key]);
+    assert_eq!(store.size()?, 13);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+#[cfg_attr(miri, ignore)]
 fn filesystem_durable_erase_syncs_directory() -> Result<(), Box<dyn Error>> {
     use std::os::unix::fs::PermissionsExt;
     use zarrs_storage::StorePrefix;
