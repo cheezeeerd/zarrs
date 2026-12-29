@@ -373,6 +373,40 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)]
+    fn codec_zfpy_fixed_rate_uses_chunk_dimensionality() {
+        let data_type = data_type::float32();
+        // At 8.005 bits per value the 3-D budget rounds to 512 bits, but
+        // scaling that rounded budget by four would lose a bit in 4-D.
+        let codec = crate::array::codec::ZfpyCodec::new_fixed_rate(8.005)
+            .with_context(data_type.clone(), None, &CodecSpecificOptions::default())
+            .unwrap();
+        let options = CodecOptions::default();
+        let resources = ComputeResources::default();
+        for (rank, bits_per_block) in [(1, 32), (2, 128), (3, 512), (4, 2049)] {
+            let shape = vec![NonZeroU64::new(4).unwrap(); rank];
+            let elements = vec![1.0f32; shape.num_elements_usize()];
+            let bytes = f32::to_array_bytes(&data_type, &elements).unwrap();
+            let encoded = codec
+                .encode(bytes.clone(), &shape, &options, &resources)
+                .unwrap();
+            let bound = codec
+                .encoded_representation(&shape)
+                .unwrap()
+                .size()
+                .unwrap();
+            assert!(u64::try_from(encoded.len()).unwrap() <= bound);
+            let mut stream = ZfpBitStream::from_bytes(&encoded).unwrap();
+            let header = stream.read_header(ZfpHeaderMask::FULL).unwrap();
+            assert_eq!(header.config.unwrap().max_bits(), bits_per_block);
+            assert_eq!(
+                codec.decode(encoded, &shape, &options, &resources).unwrap(),
+                bytes
+            );
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
     fn codec_zfp_round_trip_i8() {
         codec_zfp_round_trip::<i8>(
             &chunk_shape(),

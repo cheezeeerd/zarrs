@@ -10,6 +10,7 @@ use super::ZfpMode;
 pub(super) fn zfp_config(
     mode: &ZfpMode,
     scalar_type: ZfpScalarType,
+    dimensionality: ZfpDimensionality,
 ) -> Result<ZfpConfig, CodecCreateError> {
     let invalid = |err| CodecCreateError::Other(format!("invalid zfp {mode:?} mode: {err}"));
     match mode {
@@ -22,7 +23,7 @@ pub(super) fn zfp_config(
         ZfpMode::FixedRate { rate } => ZfpConfig::fixed_rate(
             *rate,
             scalar_type,
-            ZfpDimensionality::D3,
+            dimensionality,
             ZfpStreamAlignment::Unaligned,
         )
         .map_err(invalid),

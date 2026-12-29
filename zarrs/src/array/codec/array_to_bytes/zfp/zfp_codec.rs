@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use zarrs_plugin::ZarrVersion;
-use zfp_rs::{ZfpBitStream, ZfpConfig, ZfpHeaderMask, ZfpScalarType};
+use zfp_rs::{ZfpBitStream, ZfpConfig, ZfpDimensionality, ZfpHeaderMask, ZfpScalarType};
 
 use super::{
     ZfpCodecConfiguration, ZfpCodecConfigurationV1, ZfpDataTypeExt, ZfpEncoding,
@@ -28,6 +28,7 @@ pub(crate) struct ZfpCodecBound {
     encoding: ZfpEncoding,
     scalar_type: ZfpScalarType,
     config: ZfpConfig,
+    zfpy_rate: Option<f64>,
     write_header: bool,
 }
 
@@ -163,13 +164,23 @@ impl UnboundArrayToBytesCodecTraits for ZfpCodec {
     ) -> Result<Arc<dyn ArrayToBytesCodecTraits>, CodecCreateError> {
         let encoding = data_type.codec_zfp()?.zfp_encoding();
         let scalar_type = zfp_native_type_to_scalar_type(encoding.native_type());
-        let config = zfp_config(&self.mode, scalar_type)?;
+        // Headerless zfp chunks rely on the historical 3-D block budget.
+        // zfpy records the budget in each chunk, so its encoder can use the
+        // actual dimensionality once the shape is known.
+        let config = zfp_config(&self.mode, scalar_type, ZfpDimensionality::D3)?;
+        let zfpy_rate = if let (true, ZfpMode::FixedRate { rate }) = (self.write_header, self.mode)
+        {
+            Some(rate)
+        } else {
+            None
+        };
         Ok(Arc::new(ZfpCodecBound {
             data_type,
             fill_value,
             encoding,
             scalar_type,
             config,
+            zfpy_rate,
             write_header: self.write_header,
         }))
     }
@@ -197,6 +208,23 @@ impl ArrayCodecTraits for ZfpCodecBound {
     }
 }
 
+impl ZfpCodecBound {
+    fn encoding_config(&self, shape: &[NonZeroU64]) -> Result<ZfpConfig, CodecError> {
+        let Some(rate) = self.zfpy_rate else {
+            return Ok(self.config);
+        };
+        let dimensionality = u32::try_from(shape.len())
+            .ok()
+            .and_then(|n| ZfpDimensionality::try_from(n).ok())
+            .ok_or_else(|| CodecError::from("unsupported zfp shape"))?;
+        Ok(zfp_config(
+            &ZfpMode::FixedRate { rate },
+            self.scalar_type,
+            dimensionality,
+        )?)
+    }
+}
+
 impl ArrayToBytesCodecTraits for ZfpCodecBound {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToBytesCodecTraits> {
         self as Arc<dyn ArrayToBytesCodecTraits>
@@ -208,7 +236,7 @@ impl ArrayToBytesCodecTraits for ZfpCodecBound {
     ) -> Result<BytesRepresentation, CodecError> {
         let dims = zfp_dims(shape).ok_or_else(|| CodecError::from("unsupported zfp shape"))?;
         let bufsize = self
-            .config
+            .encoding_config(shape)?
             .maximum_size(self.scalar_type, dims)
             .ok_or_else(|| CodecError::from("failed to calculate zfp maximum size"))?;
         #[allow(clippy::cast_possible_truncation)]
@@ -229,19 +257,19 @@ impl ArrayToBytesCodecTraits for ZfpCodecBound {
             .field(dims)
             .ok_or_else(|| CodecError::from("failed to create zfp field"))?;
 
-        let bufsize = self
-            .config
+        let config = self.encoding_config(shape)?;
+        let bufsize = config
             .maximum_size(self.scalar_type, dims)
             .ok_or_else(|| CodecError::from("failed to calculate zfp maximum size"))?;
         let mut bitstream = ZfpBitStream::new(bufsize)
             .map_err(|err| CodecError::Other(format!("failed to allocate zfp bitstream: {err}")))?;
         if self.write_header {
             bitstream
-                .write_header(&self.config, &field.metadata(), ZfpHeaderMask::FULL)
+                .write_header(&config, &field.metadata(), ZfpHeaderMask::FULL)
                 .map_err(|err| CodecError::Other(format!("failed to write zfp header: {err}")))?;
         }
         bitstream
-            .compress(&self.config, &field)
+            .compress(&config, &field)
             .map_err(|err| CodecError::Other(format!("zfp compression failed: {err}")))?;
         let bytes = bitstream
             .into_bytes()
