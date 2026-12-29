@@ -273,11 +273,12 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncArrayReadOps
         let storage_transformer = &self.async_readable_storage().await?;
 
         let retrieve_encoded_chunk = |chunk_indices: ArrayIndices| async move {
-            Ok::<_, ArrayError>(
-                storage_transformer
-                    .get(&self.chunk_key(&chunk_indices)?)
-                    .await?,
-            )
+            storage_transformer
+                .get(&self.chunk_key(&chunk_indices)?)
+                .await
+                .map_err(|err| {
+                    ArrayError::from(err).with_encoded_chunk_indices(chunks, chunk_indices)
+                })
         };
         super::async_concurrent_try_map(chunks, resources.compute_target(), retrieve_encoded_chunk)
             .await

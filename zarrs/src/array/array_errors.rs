@@ -99,7 +99,7 @@ pub enum ArrayError {
     /// A codec error.
     #[error(transparent)]
     CodecError(#[from] CodecError),
-    /// A codec or the store failed while retrieving a chunk of a subset spanning multiple chunks.
+    /// A codec or the store failed while reading multiple chunks.
     #[error(transparent)]
     ChunkRetrieveError(Box<ChunkRetrieveError>),
     // /// Invalid array indices.
@@ -166,6 +166,19 @@ pub struct ChunkRetrieveError {
 }
 
 impl ArrayError {
+    /// Single-chunk reads already identify the chunk to the caller.
+    pub(super) fn with_encoded_chunk_indices(
+        self,
+        chunks: &dyn crate::array::Indexer,
+        chunk_indices: ArrayIndices,
+    ) -> Self {
+        if chunks.len() > 1 {
+            self.with_chunk_indices(chunk_indices)
+        } else {
+            self
+        }
+    }
+
     /// Add `chunk_indices` to a codec or store error, and return any other error unchanged.
     #[allow(clippy::wildcard_enum_match_arm)]
     pub(super) fn with_chunk_indices(self, chunk_indices: ArrayIndices) -> Self {

@@ -134,6 +134,38 @@ fn check_store_error(error: &ArrayError) {
     );
 }
 
+#[ambisync::test]
+async fn async_encoded_chunk_store_error() {
+    let resources = Resources::default();
+    let store = Arc::new(FailingStore {
+        inner: MemoryStore::new(),
+        key: StoreKey::new("data/c/1/2").unwrap(),
+    });
+    let array = ArrayBuilder::new(vec![6, 8], vec![2, 2], data_type::uint16(), 0u16)
+        .build(store, "/data")
+        .unwrap();
+    assert!(matches!(
+        array
+            .async_retrieve_encoded_chunks(&[1..2, 2..3], &resources)
+            .await,
+        Err(ArrayError::StorageError(_))
+    ));
+    check_store_error(
+        &array
+            .async_retrieve_encoded_chunks(&[1..3, 1..4], &resources)
+            .await
+            .unwrap_err(),
+    );
+    let cached = ArrayCached::new(array, AsyncChunkCacheDecoded::new_chunk_limit(4));
+    let indices = vec![vec![2, 3], vec![1, 2], vec![0, 1]];
+    check_store_error(
+        &cached
+            .async_retrieve_encoded_chunks(&indices, &resources)
+            .await
+            .unwrap_err(),
+    );
+}
+
 /// Store errors have the same form whether the subset covers all or part of the chunk.
 #[ambisync::test]
 async fn async_multi_chunk_store_error() {

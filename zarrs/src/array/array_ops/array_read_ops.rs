@@ -284,6 +284,7 @@ pub trait AsyncArrayReadOps: ArrayOps {
     ///
     /// # Errors
     /// Returns an [`ArrayError`] if `chunks` is out-of-bounds of the chunk grid or has an incompatible dimensionality, a chunk key cannot be encoded, or there is an underlying store error.
+    /// For multiple chunks, [`ArrayError::ChunkRetrieveError`] identifies the chunk whose read failed.
     async fn async_retrieve_encoded_chunks(
         &self,
         chunks: &dyn Indexer,
@@ -293,7 +294,9 @@ pub trait AsyncArrayReadOps: ArrayOps {
             .validate(self.chunk_grid_shape())
             .map_err(CodecError::from)?;
         let retrieve = |chunk_indices: ArrayIndices| async move {
-            self.async_retrieve_encoded_chunk(&chunk_indices).await
+            self.async_retrieve_encoded_chunk(&chunk_indices)
+                .await
+                .map_err(|err| err.with_encoded_chunk_indices(chunks, chunk_indices))
         };
         super::async_concurrent_try_map(chunks, resources.compute_target(), retrieve).await
     }
